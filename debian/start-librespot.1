@@ -1,4 +1,4 @@
-.TH START-LIBRESPOT 1 "2026-09-28" "HiFiBerry" "User Commands"
+.TH START-LIBRESPOT 1 "2026-12-17" "HiFiBerry" "User Commands"
 .SH NAME
 start-librespot \- Librespot startup script for HiFiBerry devices
 .SH SYNOPSIS
@@ -48,18 +48,24 @@ still belongs to the retired
 system user \(em a warning is logged and the player starts without
 persistence.
 .IP
-When Spotify explicitly rejects the cached credentials (bad credentials,
-credentials that cannot be validated, or an account without Premium),
-librespot exits without touching them, and every restart would fail the same
-way. The script therefore renames
+When Spotify rejects a login with an audiocontrol token, the user service
+stores the SHA-256 digest of that token in
+.IR $XDG_RUNTIME_DIR/librespot-rejected-token .
+Subsequent starts skip that token and try the cache or zeroconf discovery.
+A different token is tried on the next start. This requires a writable
+runtime directory owned by the service user and works even with
+credential persistence disabled.
+.IP
+The access point can return reusable credentials before Login5 rejects
+the login. A failed token login therefore leaves the cache in place.
+If Spotify explicitly rejects a login without a token (bad or unverifiable
+credentials, Login5 INVALID_CREDENTIALS, or an account without Premium),
+the script renames
 .I credentials.json
 to
 .I credentials.json.rejected
-when librespot reports such a rejection, so the next start falls back to
-zeroconf discovery and a Spotify client can select the player again. Network
-and audio failures, or any other exit, leave the credentials in place. This
-only applies when the player logs in from the cache, not with a token from
-audiocontrol.
+so a Spotify client can pair again over zeroconf on the next start.
+Network and audio failures leave both the cache and token selection unchanged.
 .IP
 To forget the cached credentials by hand, stop the service and remove
 .I credentials.json
