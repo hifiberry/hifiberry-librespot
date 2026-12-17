@@ -4,8 +4,10 @@
 # This script handles startup of librespot with the system's pretty hostname
 # and auto-configures audio parameters based on the detected sound card
 #
-# Version: 1.1.6
+# Version: 1.1.7
 # Changelog:
+# - v1.1.7: Skip a rejected audiocontrol token on restart, handle Login5
+#           rejections and stop printing the access token to the journal.
 # - v1.1.6: Start without credential persistence when the cache directory
 #           belongs to another user, as on devices upgraded from 0.7.1.1 or
 #           earlier, instead of keeping credentials there.
@@ -172,9 +174,29 @@ if [ -n "$SYSTEM_CACHE" ]; then
   fi
 fi
 
-# Check if we can get an access token from audiocontrol
-TOKEN=`curl -f http://localhost:1080/api/spotify/access_token`
-if [ $? == 0 ]; then
+# The user service keeps its runtime directory across systemd restarts,
+# even when credential persistence is disabled. Never store the token.
+REJECTED_TOKEN_FILE=""
+TOKEN_HASH=""
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -O "$XDG_RUNTIME_DIR" ]; then
+  REJECTED_TOKEN_FILE="$XDG_RUNTIME_DIR/librespot-rejected-token"
+fi
+
+if ! TOKEN=$(curl -sf http://localhost:1080/api/spotify/access_token) || [ -z "$TOKEN" ]; then
+  TOKEN=""
+  echo "No access token available on audiocontrol"
+elif [ -n "$REJECTED_TOKEN_FILE" ]; then
+  TOKEN_HASH=$(printf '%s' "$TOKEN" | sha256sum)
+  TOKEN_HASH=${TOKEN_HASH%% *}
+  if [ -n "$TOKEN_HASH" ] && [ -f "$REJECTED_TOKEN_FILE" ] &&
+     [ "$(<"$REJECTED_TOKEN_FILE")" = "$TOKEN_HASH" ]; then
+    echo "Skipping the previously rejected audiocontrol token"
+    TOKEN=""
+  fi
+fi
+
+ACTIVE_TOKEN_HASH=""
+if [ -n "$TOKEN" ]; then
   # librespot only plays for premium accounts. Given the token of a free one
   # it exits 1 ("does not support free accounts"), and systemd restarts it
   # every RestartSec for ever, logging in to Spotify each time. So ask Spotify
@@ -194,11 +216,10 @@ if [ $? == 0 ]; then
       echo "Successfully obtained access token from audiocontrol, using it"
       LIBRESPOT_OPTS+=("--access-token" "$TOKEN")
       # The token takes precedence: librespot does not log in with the cache.
+      ACTIVE_TOKEN_HASH="$TOKEN_HASH"
       CACHED_CREDENTIALS=""
       ;;
   esac
-else
-  echo "No access token available on audiocontrol"
 fi
 
 # Try to get both mixer name and hardware index from configurator
@@ -215,28 +236,40 @@ if command -v config-soundcard >/dev/null 2>&1; then
   fi
 fi
 
-# Set aside cached credentials that Spotify explicitly rejects.
-# librespot logs in with them at startup, and when the account refuses them it
-# exits 1 without touching the cache, so every restart would read the same
-# file and fail again before discovery could receive replacement credentials.
-# Only the login failures that condemn the credentials themselves count here: a
-# network or audio failure, or any other nonzero exit, leaves them alone. The
-# file is renamed rather than deleted, so it can still be inspected.
+# An AP login can write reusable credentials before Login5 rejects them.
+# After a token failure, try the cache independently on the next start.
+# Only quarantine the file if the login without a token also fails.
 # librespot's stderr runs through this filter, which forwards every line
 # unchanged. It ignores SIGTERM so that systemd reaping the unit once librespot
 # has exited cannot cut it off before it has read the final error; it still
 # ends on its own, at end of input, when librespot exits.
 watch_rejected_credentials() {
-  local credentials="$1" line
+  local credentials="$1" line authenticated=false
   trap '' TERM INT
   while IFS= read -r line || [ -n "$line" ]; do
     printf '%s\n' "$line"
     case "$line" in
+      *"librespot_core::session] Authenticated as "*)
+        authenticated=true
+        ;;
+      *"librespot_core::session] Connecting to AP "*)
+        # A new session after a successful AP login may use credentials
+        # supplied over zeroconf. Do not blame the original login for it.
+        if [ "$authenticated" = true ]; then
+          cat
+          return
+        fi
+        ;;
+      *"could not initialize spirc: Invalid state { Login request was denied: INVALID_CREDENTIALS }"* | \
       *"Login failed with reason: Bad credentials"* | \
       *"Login failed with reason: Could not validate credentials"* | \
       *"Login failed with reason: Premium account required"* | \
       *'does not support "free" accounts'*)
-        if [ -f "$credentials" ] && mv -f "$credentials" "$credentials.rejected"; then
+        if [ -n "$ACTIVE_TOKEN_HASH" ]; then
+          if (umask 077; printf '%s\n' "$ACTIVE_TOKEN_HASH" > "$REJECTED_TOKEN_FILE"); then
+            echo "Spotify rejected the audiocontrol login, skipping this token on restart."
+          fi
+        elif [ -f "$credentials" ] && mv -f "$credentials" "$credentials.rejected"; then
           echo "Spotify rejected the cached credentials, moved them to $credentials.rejected. Select this player from a Spotify client to authenticate again."
         fi
         ;;
@@ -244,15 +277,14 @@ watch_rejected_credentials() {
   done
 }
 
-if [ -n "$CACHED_CREDENTIALS" ]; then
+if [ -n "$CACHED_CREDENTIALS" ] || [ -n "$ACTIVE_TOKEN_HASH" ]; then
   exec 3>&2
   exec 2> >(watch_rejected_credentials "$CACHED_CREDENTIALS" >&3 2>&3)
   exec 3>&-
 fi
 
-# Debug: print the command to be executed
+# The command line may contain an access token.
 echo "Starting Librespot with device name: $PRETTY_HOSTNAME"
-echo "Command: $LIBRESPOT_CMD ${LIBRESPOT_OPTS[@]}"
 
 # Run librespot with the configured options
 exec $LIBRESPOT_CMD "${LIBRESPOT_OPTS[@]}"
