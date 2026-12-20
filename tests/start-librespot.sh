@@ -45,10 +45,14 @@ esac'
 # shellcheck disable=SC2016
 mock /usr/bin/librespot '
 printf "%s\n" "$@" > "$MOCK_ARGS"
+if [ -n "${MOCK_SAVE:-}" ]; then
+  printf "%s\n" "$MOCK_SAVE" > "$SYSTEM_CACHE/credentials.json"
+fi
 [ -n "${MOCK_STDERR:-}" ] && printf "%s\n" "$MOCK_STDERR" >&2
 exit "${MOCK_STATUS:-0}"'
 
 REJECTED='[2026-09-28T12:00:00Z ERROR librespot] could not initialize spirc: Permission denied { Login failed with reason: Bad credentials }'
+LOGIN5='[2026-12-16T17:26:03Z ERROR librespot] could not initialize spirc: Invalid state { Login request was denied: INVALID_CREDENTIALS }'
 UNAVAILABLE='[2026-09-28T12:00:00Z ERROR librespot] could not initialize spirc: Service unavailable { transport returned no data }'
 
 FREE_ACCOUNT='[2026-09-28T12:00:00Z ERROR librespot_core::session] librespot does not support "free" accounts.'
@@ -57,10 +61,13 @@ FREE_ACCOUNT='[2026-09-28T12:00:00Z ERROR librespot_core::session] librespot doe
 # command substitution only returns once every writer of the pipe has
 # exited, the stderr filter included, so its work is done when run returns.
 run() {
-  CACHE="$WORK/cache.$RANDOM"
-  mkdir -p "$CACHE"
+  CACHE=$(mktemp -d "$WORK/cache.XXXXXX")
   echo '{"username":"test"}' > "$CACHE/credentials.json"
-  OUTPUT=$(SYSTEM_CACHE="$CACHE" MOCK_ARGS="$WORK/args" "$@" bash "$WRAPPER" 2>&1)
+  restart "$@"
+}
+
+restart() {
+  OUTPUT=$(XDG_RUNTIME_DIR="$CACHE" SYSTEM_CACHE="$CACHE" MOCK_ARGS="$WORK/args" "$@" bash "$WRAPPER" 2>&1)
   STATUS=$?
 }
 
@@ -115,6 +122,52 @@ check "the cache is passed to librespot" passed "--system-cache"
 run env MOCK_TOKEN=token MOCK_STDERR="$REJECTED" MOCK_STATUS=1
 check "a rejected audiocontrol token keeps the cached credentials" kept
 check "the audiocontrol token is passed to librespot" passed "--access-token"
+
+restart env MOCK_TOKEN=token
+check "a rejected token is skipped on restart" not passed "--access-token"
+check "the fallback still uses the cache" passed "--system-cache"
+restart env MOCK_TOKEN=renewed
+check "a renewed token is tried" passed renewed
+
+AUTHENTICATED="[INFO  librespot_core::session] Authenticated as 'test' !"
+CONNECTING='[INFO  librespot_core::session] Connecting to AP "ap-gew4.spotify.com:4070"'
+run env MOCK_TOKEN=valid MOCK_STDERR="$AUTHENTICATED
+$CONNECTING
+$REJECTED" MOCK_STATUS=1
+check "a later session error is still logged" logged "$REJECTED"
+restart env MOCK_TOKEN=valid
+check "a later session cannot blacklist the original token" passed valid
+
+run env MOCK_TOKEN=secret-token MOCK_SAVE=from-ap MOCK_STDERR="$CONNECTING
+$CONNECTING
+$AUTHENTICATED
+$LOGIN5" MOCK_STATUS=1
+check "the token stays out of the journal" not logged secret-token
+check "a token login failure does not quarantine the cache" kept
+# The AP can save reusable credentials before Login5 rejects the session.
+# Only move them if a separate login from the cache fails too.
+restart env MOCK_TOKEN=secret-token MOCK_STDERR="$LOGIN5" MOCK_STATUS=1
+check "Login5 rejection also suppresses the token" not passed "--access-token"
+check "Login5 rejection on cached login moves the file" set_aside
+restart env MOCK_TOKEN=secret-token
+check "discovery starts without the rejected token" not passed "--access-token"
+check "discovery starts without the rejected cache" set_aside
+check "the rejected file is the one saved by the AP login" [ "$(cat "$CACHE/credentials.json.rejected")" = from-ap ]
+check "the fallback starts successfully" [ "$STATUS" -eq 0 ]
+
+runtime=$(mktemp -d "$WORK/runtime.XXXXXX")
+OUTPUT=$(XDG_RUNTIME_DIR="$runtime" SYSTEM_CACHE='' MOCK_ARGS="$WORK/args" MOCK_TOKEN=private-token MOCK_STDERR="$REJECTED" MOCK_STATUS=1 bash "$WRAPPER" 2>&1)
+check "the runtime marker is private" [ "$(stat -c %a "$runtime/librespot-rejected-token")" = 600 ]
+check "the runtime marker holds only a digest" grep -qxE '[a-f0-9]{64}' "$runtime/librespot-rejected-token"
+OUTPUT=$(XDG_RUNTIME_DIR="$runtime" SYSTEM_CACHE='' MOCK_ARGS="$WORK/args" MOCK_TOKEN=private-token bash "$WRAPPER" 2>&1)
+check "token recovery works with persistence disabled" not passed "--access-token"
+check "the fallback respects disabled persistence" not passed "--system-cache"
+
+run env MOCK_TOKEN=retry MOCK_STDERR="$UNAVAILABLE" MOCK_STATUS=1
+restart env MOCK_TOKEN=retry
+check "a transient failure allows the same token again" passed retry
+run env MOCK_STDERR="${LOGIN5/INVALID_CREDENTIALS/TRY_AGAIN_LATER}" MOCK_STATUS=1
+check "other Login5 failures keep the credentials" kept
 
 FREE='{"id":"x","product":"free","type":"user"}'
 PREMIUM='{"id":"x","product":"premium","type":"user"}'
