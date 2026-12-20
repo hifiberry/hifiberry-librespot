@@ -1,3 +1,14 @@
+hifiberry-librespot (0.8.0.19+git20261107.15e02e8) stable; urgency=medium
+
+  * start-librespot: recover when Spotify rejects the login instead of
+    restarting with the same credentials for ever. A rejected audiocontrol
+    token is skipped until it changes, and cached credentials rejected at
+    the Login5 step are set aside too, so the player can be selected again
+    from a Spotify client. Contributed by alepee. Related to #18.
+  * start-librespot: the access token is no longer written to the journal.
+
+ -- HiFiBerry <support@hifiberry.com>  Sun, 20 Dec 2026 07:18:16 +0000
+
 hifiberry-librespot (0.8.0.18+git20261107.15e02e8) stable; urgency=medium
 
   * librespot: when one of the addresses Spotify resolves to does not answer,
