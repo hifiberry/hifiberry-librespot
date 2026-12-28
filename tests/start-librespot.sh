@@ -242,6 +242,12 @@ CACHE="$WORK/missing/librespot"
 OUTPUT=$(SYSTEM_CACHE="$CACHE" MOCK_ARGS="$WORK/args" MOCK_STATUS=0 bash "$WRAPPER" 2>&1)
 check "a directory that does not exist yet is left to librespot" passed "--system-cache"
 
+# rodio keeps its stream running when idle, which holds the sound card open.
+run env -u BACKEND MOCK_STATUS=0
+check "the alsa backend is the default" [ "$(grep -xA1 -- --backend "$WORK/args" | tail -1)" = alsa ]
+run env BACKEND=rodio MOCK_STATUS=0
+check "the backend can be overridden" [ "$(grep -xA1 -- --backend "$WORK/args" | tail -1)" = rodio ]
+
 rm -rf "$WORK"
 if [ "$FAILURES" -ne 0 ]; then
   echo "$FAILURES failure(s)"

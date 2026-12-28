@@ -66,7 +66,15 @@ echo "Sound card detected successfully."
 
 # Set default values for librespot
 BITRATE=320
-BACKEND="rodio"
+
+# Audio backend: alsa|rodio|pipe|subprocess.
+# alsa closes the device when playback stops, so the sound card can go idle
+# and an amplifier can enter standby. rodio keeps its stream running and
+# sends silence, and it does not recover when the audio server restarts.
+# Integrators can override it via a systemd drop-in, e.g.:
+#   [Service]
+#   Environment=BACKEND=rodio
+BACKEND="${BACKEND:-alsa}"
 
 # Volume control curve: linear|log|cubic|fixed.
 # Default "linear" keeps the existing behaviour. Integrators can override it
