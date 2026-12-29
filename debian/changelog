@@ -1,3 +1,13 @@
+hifiberry-librespot (0.8.0.20+git20261107.15e02e8) stable; urgency=medium
+
+  * start-librespot: use the alsa backend by default instead of rodio. rodio
+    keeps its output stream running while nothing plays, so the sound card
+    stayed open and an amplifier never entered standby. alsa closes the
+    device when playback stops. BACKEND=rodio in a systemd drop-in restores
+    the old behaviour. Related to hifiberry/hifiberry-os#689.
+
+ -- HiFiBerry <support@hifiberry.com>  Tue, 29 Dec 2026 09:15:06 +0000
+
 hifiberry-librespot (0.8.0.19+git20261107.15e02e8) stable; urgency=medium
 
   * start-librespot: recover when Spotify rejects the login instead of
